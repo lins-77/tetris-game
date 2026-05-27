@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>俄罗斯方块</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "Microsoft YaHei", sans-serif;
+      background: #1a1a2e;
+      color: #eee;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    h1 { font-size: 24px; margin-bottom: 12px; }
+    .wrap {
+      display: flex;
+      gap: 24px;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      justify-content: center;
+    }
+    canvas {
+      border: 3px solid #4a90d9;
+      background: #0f0f1a;
+      display: block;
+    }
+    .panel {
+      min-width: 140px;
+      font-size: 14px;
+      line-height: 2;
+    }
+    .panel p { margin-bottom: 8px; }
+    .panel strong { color: #4a90d9; }
+    button {
+      margin-top: 12px;
+      padding: 10px 20px;
+      background: #4a90d9;
+      color: #fff;
+      border: none;
+      border-radius: 4px;
+      cursor: pointer;
+      font-size: 14px;
+      width: 100%;
+    }
+    button:hover { background: #3a7bc8; }
+    .hint {
+      margin-top: 16px;
+      font-size: 12px;
+      color: #888;
+      text-align: center;
+      max-width: 360px;
+    }
+  </style>
+</head>
+<body>
+  <h1>俄罗斯方块</h1>
+  <div class="wrap">
+    <canvas id="game" width="300" height="600"></canvas>
+    <div class="panel">
+      <p>分数：<strong id="score">0</strong></p>
+      <p>等级：<strong id="level">1</strong></p>
+      <p>消除行：<strong id="lines">0</strong></p>
+      <button id="startBtn">开始游戏</button>
+      <button id="pauseBtn">暂停</button>
+    </div>
+  </div>
+  <p class="hint">← → 移动 · ↑ 旋转 · ↓ 加速下落 · 空格 硬降</p>
+
+  <script>
+    // 画布与格子
+    var COLS = 10;
+    var ROWS = 20;
+    var BLOCK = 30;
+    var canvas = document.getElementById("game");
+    var ctx = canvas.getContext("2d");
+    var scoreEl = document.getElementById("score");
+    var levelEl = document.getElementById("level");
+    var linesEl = document.getElementById("lines");
+    var startBtn = document.getElementById("startBtn");
+    var pauseBtn = document.getElementById("pauseBtn");
+
+    // 七种方块形状（4x4 矩阵中的 1 表示有块）
+    var SHAPES = [
+      [[0,0,0,0],[1,1,1,1],[0,0,0,0],[0,0,0,0]], // I
+      [[1,1],[1,1]],                               // O
+      [[0,1,0],[1,1,1],[0,0,0]],                   // T
+      [[0,1,1],[1,1,0],[0,0,0]],                   // S
+      [[1,1,0],[0,1,1],[0,0,0]],                   // Z
+      [[1,0,0],[1,1,1],[0,0,0]],                   // J
+      [[0,0,1],[1,1,1],[0,0,0]]                    // L
+    ];
+    var COLORS = ["#00f0f0", "#f0f000", "#a000f0", "#00f000", "#f00000", "#0000f0", "#f0a000"];
+
+    var board = [];
+    var piece = null;
+    var score = 0;
+    var lines = 0;
+    var level = 1;
+    var dropInterval = 800;
+    var lastDrop = 0;
+    var running = false;
+    var paused = false;
+    var animId = null;
+
+    // 初始化空棋盘
+    function createBoard() {
+      var b = [];
+      for (var r = 0; r < ROWS; r++) {
+        b[r] = [];
+        for (var c = 0; c < COLS; c++) b[r][c] = 0;
+      }
+      return b;
+    }
+
+    // 随机新方块
+    function randomPiece() {
+      var i = Math.floor(Math.random() * SHAPES.length);
+      return {
+        shape: copyMatrix(SHAPES[i]),
+        color: COLORS[i],
+        x: Math.floor((COLS - SHAPES[i][0].length) / 2),
+        y: 0
+      };
+    }
+
+    function copyMatrix(m) {
+      return m.map(function (row) { return row.slice(); });
+    }
+
+    // 旋转矩阵（顺时针）
+    function rotateMatrix(m) {
+      var n = m.length;
+      var out = [];
+      for (var i = 0; i < n; i++) {
+        out[i] = [];
+        for (var j = 0; j < n; j++) out[i][j] = m[n - 1 - j][i];
+      }
+      return out;
+    }
+
+    // 碰撞检测
+    function collide(p, offX, offY, shape) {
+      shape = shape || p.shape;
+      for (var r = 0; r < shape.length; r++) {
+        for (var c = 0; c < shape[r].length; c++) {
+          if (!shape[r][c]) continue;
+          var nr = p.y + r + (offY || 0);
+          var nc = p.x + c + (offX || 0);
+          if (nc < 0 || nc >= COLS || nr >= ROWS) return true;
+          if (nr >= 0 && board[nr][nc]) return true;
+        }
+      }
+      return false;
+    }
+
+    // 固定方块到棋盘
+    function merge() {
+      for (var r = 0; r < piece.shape.length; r++) {
+        for (var c = 0; c < piece.shape[r].length; c++) {
+          if (piece.shape[r][c] && piece.y + r >= 0) {
+            board[piece.y + r][piece.x + c] = piece.color;
+          }
+        }
+      }
+    }
+
+    // 消行
+    function clearLines() {
+      var cleared = 0;
+      for (var r = ROWS - 1; r >= 0; r--) {
+        if (board[r].every(function (cell) { return cell !== 0; })) {
+          board.splice(r, 1);
+          board.unshift(new Array(COLS).fill(0));
+          cleared++;
+          r++;
+        }
+      }
+      if (cleared > 0) {
+        var points = [0, 100, 300, 500, 800];
+        score += points[cleared] * level;
+        lines += cleared;
+        level = Math.floor(lines / 10) + 1;
+        dropInterval = Math.max(100, 800 - (level - 1) * 80);
+        scoreEl.textContent = score;
+        levelEl.textContent = level;
+        linesEl.textContent = lines;
+      }
+    }
+
+    // 硬降到底
+    function hardDrop() {
+      while (!collide(piece, 0, 1)) piece.y++;
+      lockPiece();
+    }
+
+    // 锁定当前方块并生成下一个
+    function lockPiece() {
+      merge();
+      clearLines();
+      piece = randomPiece();
+      if (collide(piece, 0, 0)) {
+        gameOver();
+      }
+    }
+
+    function gameOver() {
+      running = false;
+      cancelAnimationFrame(animId);
+      ctx.fillStyle = "rgba(0,0,0,0.7)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "#fff";
+      ctx.font = "28px Microsoft YaHei";
+      ctx.textAlign = "center";
+      ctx.fillText("游戏结束", canvas.width / 2, canvas.height / 2);
+      ctx.font="16px Microsoft YaHei";
+      ctx.fillText("点击「开始游戏」重来", canvas.width / 2, canvas.height / 2 + 36);
+      startBtn.textContent = "重新开始";
+    }
+
+    // 绘制
+    function drawCell(x, y, color) {
+      ctx.fillStyle = color;
+      ctx.fillRect(x * BLOCK, y * BLOCK, BLOCK - 1, BLOCK - 1);
+    }
+
+    function draw() {
+      ctx.fillStyle = "#0f0f1a";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      for (var r = 0; r < ROWS; r++) {
+        for (var c = 0; c < COLS; c++) {
+          if (board[r][c]) drawCell(c, r, board[r][c]);
+        }
+      }
+
+      if (piece) {
+        for (var r = 0; r < piece.shape.length; r++) {
+          for (var c = 0; c < piece.shape[r].length; c++) {
+            if (piece.shape[r][c]) drawCell(piece.x + c, piece.y + r, piece.color);
+          }
+        }
+      }
+    }
+
+    function update(time) {
+      if (!running || paused) {
+        animId = requestAnimationFrame(update);
+        return;
+      }
+      if (time - lastDrop > dropInterval) {
+        if (!collide(piece, 0, 1)) {
+          piece.y++;
+        } else {
+          lockPiece();
+        }
+        lastDrop = time;
+      }
+      draw();
+      animId = requestAnimationFrame(update);
+    }
+
+    function startGame() {
+      board = createBoard();
+      score = 0;
+      lines = 0;
+      level = 1;
+      dropInterval = 800;
+      scoreEl.textContent = "0";
+      levelEl.textContent = "1";
+      linesEl.textContent = "0";
+      piece = randomPiece();
+      running = true;
+      paused = false;
+      lastDrop = performance.now();
+      startBtn.textContent = "开始游戏";
+      cancelAnimationFrame(animId);
+      animId = requestAnimationFrame(update);
+    }
+
+    document.addEventListener("keydown", function (e) {
+      if (!running || paused || !piece) return;
+      if (e.key === "ArrowLeft" && !collide(piece, -1, 0)) piece.x--;
+      else if (e.key === "ArrowRight" && !collide(piece, 1, 0)) piece.x++;
+      else if (e.key === "ArrowDown") {
+        if (!collide(piece, 0, 1)) { piece.y++; score += 1; scoreEl.textContent = score; }
+      }
+      else if (e.key === "ArrowUp") {
+        var rotated = rotateMatrix(piece.shape);
+        if (!collide(piece, 0, 0, rotated)) piece.shape = rotated;
+      }
+      else if (e.key === " ") {
+        e.preventDefault();
+        hardDrop();
+      }
+      draw();
+    });
+
+    startBtn.addEventListener("click", startGame);
+    pauseBtn.addEventListener("click", function () {
+      if (!running) return;
+      paused = !paused;
+      pauseBtn.textContent = paused ? "继续" : "暂停";
+    });
+
+    // 初始画面
+    board = createBoard();
+    draw();
+  </script>
+</body>
+</html>
